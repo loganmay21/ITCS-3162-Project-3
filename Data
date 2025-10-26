@@ -1,0 +1,111 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from pathlib import Path
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_squared_error
+
+def rmse(y_true, y_pred):
+    """Compute Root Mean Squared Error"""
+    return np.sqrt(mean_squared_error(y_true, y_pred))
+
+def run_linear_regression(X, y, categorical_cols, numeric_cols, test_size=0.2, random_state=42, log_target=False):
+    try:
+        ohe = OneHotEncoder(handle_unknown='ignore', sparse_output=False)
+    except TypeError:
+        ohe = OneHotEncoder(handle_unknown='ignore', sparse=False)
+
+    pre = ColumnTransformer([
+        ('cat', ohe, categorical_cols),
+        ('num', 'passthrough', numeric_cols),
+    ])
+
+    model = LinearRegression()
+    pipe = Pipeline([('pre', pre), ('lr', model)])
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=test_size, random_state=random_state)
+
+    if log_target:
+        y_train = np.log1p(y_train)
+        pipe.fit(X_train, y_train)
+        preds = np.expm1(pipe.predict(X_test))
+    else:
+        pipe.fit(X_train, y_train)
+        preds = pipe.predict(X_test)
+
+    score = np.sqrt(mean_squared_error(y_test, preds))
+    return score, pipe
+    
+def main():
+    data_path = Path(r"C:\Users\logan\Downloads\train.csv")
+    df = pd.read_csv(data_path)
+
+    for c in ['Order Date', 'Ship Date']:
+        if c in df.columns:
+            df[c] = pd.to_datetime(df[c], errors='coerce')
+    if all(col in df.columns for col in ['Order Date', 'Ship Date']):
+        df['shipping_time'] = (df['Ship Date'] - df['Order Date']).dt.days
+    else:
+        df['shipping_time'] = np.nan
+    if 'Order Date' in df.columns:
+        df['order_year'] = df['Order Date'].dt.year
+        df['order_month'] = df['Order Date'].dt.month
+        df['order_dayofweek'] = df['Order Date'].dt.dayofweek
+    
+    df = df.dropna(subset=['Sales'])
+    work_df = df.copy()
+    exp1_cats = [c for c in ['Category', 'Sub-Category', 'Region', 'Segment'] if c in work_df.columns]
+    exp1_nums = [c for c in ['shipping_time'] if c in work_df.columns]
+    exp1_features = exp1_cats + exp1_nums
+    exp1_df = work_df.dropna(subset=exp1_features)
+    rmse1, _ = run_linear_regression(exp1_df[exp1_features], exp1_df['Sales'], exp1_cats, exp1_nums)
+    print(f"Experiment 1 (Baseline): RMSE = {rmse1:.2f}, Samples = {len(exp1_df)}")
+    exp2_cats = [c for c in ['Category', 'Sub-Category', 'Region', 'Segment', 'State'] if c in work_df.columns]
+    exp2_nums = [c for c in ['shipping_time', 'order_year', 'order_month', 'order_dayofweek'] if c in work_df.columns]
+    exp2_features = exp2_cats + exp2_nums
+    exp2_df = work_df.dropna(subset=exp2_features)
+    rmse2, _ = run_linear_regression(exp2_df[exp2_features], exp2_df['Sales'], exp2_cats, exp2_nums)
+    print(f"Experiment 2 (+State +Date): RMSE = {rmse2:.2f}, Samples = {len(exp2_df)}")
+    rmse3, _ = run_linear_regression(exp2_df[exp2_features], exp2_df['Sales'], exp2_cats, exp2_nums, log_target=True)
+    print(f"Experiment 3 (+Log Target): RMSE = {rmse3:.2f}, Samples = {len(exp2_df)}")
+    plt.figure(figsize=(7,4))
+    plt.hist(work_df['Sales'], bins=50)
+    plt.title("Sales Distribution")
+    plt.xlabel("Sales")
+    plt.ylabel("Frequency")
+    plt.tight_layout()
+    plt.show()
+    if work_df['shipping_time'].notna().any():
+        plt.figure(figsize=(7,4))
+        plt.hist(work_df['shipping_time'].dropna(), bins=40)
+        plt.title("Shipping Time (days)")
+        plt.xlabel("Days")
+        plt.ylabel("Frequency")
+        plt.tight_layout()
+        plt.show()
+
+    if "Category" in work_df.columns:
+        avg_sales_by_cat = work_df.groupby("Category")["Sales"].mean().sort_values(ascending=False)
+        plt.figure(figsize=(7,4))
+        plt.bar(avg_sales_by_cat.index, avg_sales_by_cat.values)
+        plt.title("Average Sales by Category")
+        plt.ylabel("Average Sales")
+        plt.xticks(rotation=30)
+        plt.tight_layout()
+        plt.show()
+
+    # ---------- Save Results ----------
+    results = pd.DataFrame({
+        "Experiment": ["Exp 1: Baseline", "Exp 2: +State +Date", "Exp 3: +Log Target"],
+        "RMSE": [rmse1, rmse2, rmse3],
+        "Samples": [len(exp1_df), len(exp2_df), len(exp2_df)]
+    })
+    results.to_csv("Project3_results.csv", index=False)
+    print("\nResults saved to Project3_results.csv")
+
+
+if __name__ == "__main__":
+    main()
